@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 استار | دکمه‌ساز شیشه‌ای بله
-قابلیت‌ها: دکمه رنگی، کپی خودکار، ساخت پست، امضا، اشتراک، تیکت، دعوت، لیدربورد
+قابلیت‌ها: دکمه رنگی، کپی خودکار، ساخت پست، امضا، اشتراک، تیکت، دعوت، لیدربورد، ارسال با دستور (VIP)
 """
 
 import os
@@ -31,6 +31,7 @@ BOT_USERNAME = os.environ.get("BOT_USERNAME", "Glass_star_bot")
 SUPPORT_USER = "@fazellrahimii"
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "./data/bot.db")
+KEEP_ALIVE_URL = os.environ.get("KEEP_ALIVE_URL", "https://bot-to-bale.onrender.com").strip()
 
 API = f"https://tapi.bale.ai/bot{TOKEN}"
 
@@ -202,105 +203,188 @@ class DB:
         else:
             self.kind = "sqlite"
             os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-            self.path = DB_PATH
-
-    def conn(self):
-        if self.kind == "pg":
-            return _connect_pg()
-        c = sqlite3.connect(self.path, check_same_thread=False)
-        c.row_factory = sqlite3.Row
-        return c
 
     def execute(self, sql, params=(), fetch=None):
         if self.kind == "pg":
-            sql = sql.replace("?", "%s")
-            conn = self.conn()
-            cur = conn.cursor()
-            cur.execute(sql, params)
-            if fetch == "one":
-                row = cur.fetchone()
-                if not row:
-                    return None
-                cols = [d[0] for d in cur.description]
-                return dict(zip(cols, row))
-            if fetch == "all":
-                cols = [d[0] for d in cur.description] if cur.description else []
-                return [dict(zip(cols, r)) for r in cur.fetchall()]
-            return cur.rowcount
+            sql_pg = sql.replace("?", "%s")
+            conn = _connect_pg()
+            with conn.cursor() as cur:
+                cur.execute(sql_pg, params)
+                if fetch == "one":
+                    row = cur.fetchone()
+                    if not row:
+                        return None
+                    cols = [d[0] for d in cur.description]
+                    return dict(zip(cols, row))
+                if fetch == "all":
+                    rows = cur.fetchall()
+                    cols = [d[0] for d in cur.description]
+                    return [dict(zip(cols, r)) for r in rows]
+                return None
         else:
-            conn = self.conn()
-            cur = conn.cursor()
-            cur.execute(sql, params)
-            if fetch == "one":
-                row = cur.fetchone()
+            conn = sqlite3.connect(DB_PATH)
+            conn.row_factory = sqlite3.Row
+            try:
+                cur = conn.execute(sql, params)
+                if fetch == "one":
+                    row = cur.fetchone()
+                    return dict(row) if row else None
+                if fetch == "all":
+                    return [dict(r) for r in cur.fetchall()]
                 conn.commit()
+                return None
+            finally:
                 conn.close()
-                return dict(row) if row else None
-            if fetch == "all":
-                rows = cur.fetchall()
-                conn.commit()
-                conn.close()
-                return [dict(r) for r in rows]
-            conn.commit()
-            conn.close()
-            return cur.rowcount
 
     def init(self):
         if self.kind == "pg":
-            stmts = [
-                """CREATE TABLE IF NOT EXISTS star_users (
-                    user_id BIGINT PRIMARY KEY, username TEXT, first_name TEXT,
-                    started_at TEXT, referred_by BIGINT, ref_count INTEGER DEFAULT 0)""",
-                """CREATE TABLE IF NOT EXISTS star_subs (
-                    user_id BIGINT PRIMARY KEY, plan TEXT, expires_at TEXT,
-                    channel_id TEXT, signature_text TEXT, can_edit INTEGER DEFAULT 0)""",
-                """CREATE TABLE IF NOT EXISTS star_tickets (
-                    id SERIAL PRIMARY KEY, tracking TEXT UNIQUE, user_id BIGINT,
-                    status TEXT, created_at TEXT)""",
-                """CREATE TABLE IF NOT EXISTS star_ticket_msgs (
-                    id SERIAL PRIMARY KEY, ticket_id INTEGER, from_admin INTEGER,
-                    text TEXT, created_at TEXT)""",
-            ]
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_users (
+                    user_id BIGINT PRIMARY KEY,
+                    username TEXT,
+                    first_name TEXT,
+                    started_at TEXT,
+                    referred_by BIGINT,
+                    ref_count INTEGER DEFAULT 0
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_subs (
+                    user_id BIGINT PRIMARY KEY,
+                    plan TEXT,
+                    expires_at TEXT,
+                    channel_id TEXT,
+                    signature_text TEXT,
+                    can_edit INTEGER DEFAULT 0
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_tickets (
+                    id SERIAL PRIMARY KEY,
+                    tracking TEXT UNIQUE,
+                    user_id BIGINT,
+                    status TEXT DEFAULT 'open',
+                    created_at TEXT
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_ticket_msgs (
+                    id SERIAL PRIMARY KEY,
+                    ticket_id INTEGER,
+                    from_admin INTEGER,
+                    text TEXT,
+                    created_at TEXT
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_states (
+                    user_id BIGINT PRIMARY KEY,
+                    step TEXT,
+                    data TEXT
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_pending_posts (
+                    code TEXT PRIMARY KEY,
+                    user_id BIGINT,
+                    payload TEXT,
+                    created_at TEXT
+                )
+                """
+            )
         else:
-            stmts = [
-                """CREATE TABLE IF NOT EXISTS star_users (
-                    user_id BIGINT PRIMARY KEY, username TEXT, first_name TEXT,
-                    started_at TEXT, referred_by BIGINT, ref_count INTEGER DEFAULT 0)""",
-                """CREATE TABLE IF NOT EXISTS star_subs (
-                    user_id BIGINT PRIMARY KEY, plan TEXT, expires_at TEXT,
-                    channel_id TEXT, signature_text TEXT, can_edit INTEGER DEFAULT 0)""",
-                """CREATE TABLE IF NOT EXISTS star_tickets (
-                    id INTEGER PRIMARY KEY, tracking TEXT UNIQUE, user_id BIGINT,
-                    status TEXT, created_at TEXT)""",
-                """CREATE TABLE IF NOT EXISTS star_ticket_msgs (
-                    id INTEGER PRIMARY KEY, ticket_id INTEGER, from_admin INTEGER,
-                    text TEXT, created_at TEXT)""",
-            ]
-        for s in stmts:
-            try:
-                self.execute(s)
-            except Exception as e:
-                log.warning("init table: %s", e)
-        for alter in [
-            "ALTER TABLE star_users ADD COLUMN referred_by BIGINT",
-            "ALTER TABLE star_users ADD COLUMN ref_count INTEGER DEFAULT 0",
-        ]:
-            try:
-                self.execute(alter)
-            except Exception:
-                pass
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_users (
+                    user_id INTEGER PRIMARY KEY,
+                    username TEXT,
+                    first_name TEXT,
+                    started_at TEXT,
+                    referred_by INTEGER,
+                    ref_count INTEGER DEFAULT 0
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_subs (
+                    user_id INTEGER PRIMARY KEY,
+                    plan TEXT,
+                    expires_at TEXT,
+                    channel_id TEXT,
+                    signature_text TEXT,
+                    can_edit INTEGER DEFAULT 0
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_tickets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tracking TEXT UNIQUE,
+                    user_id INTEGER,
+                    status TEXT DEFAULT 'open',
+                    created_at TEXT
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_ticket_msgs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id INTEGER,
+                    from_admin INTEGER,
+                    text TEXT,
+                    created_at TEXT
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_states (
+                    user_id INTEGER PRIMARY KEY,
+                    step TEXT,
+                    data TEXT
+                )
+                """
+            )
+            self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS star_pending_posts (
+                    code TEXT PRIMARY KEY,
+                    user_id INTEGER,
+                    payload TEXT,
+                    created_at TEXT
+                )
+                """
+            )
+        # اشتراک همیشگی ادمین
+        far = (datetime.utcnow() + timedelta(days=36500)).isoformat()
+        row = self.execute("SELECT user_id FROM star_subs WHERE user_id=?", (ADMIN_ID,), fetch="one")
+        if row:
+            self.execute(
+                "UPDATE star_subs SET plan=?, expires_at=? WHERE user_id=?",
+                ("lifetime", far, ADMIN_ID),
+            )
+        else:
+            self.execute(
+                "INSERT INTO star_subs (user_id, plan, expires_at, channel_id, signature_text, can_edit) VALUES (?,?,?,?,?,?)",
+                (ADMIN_ID, "lifetime", far, None, None, 0),
+            )
 
 
 db = DB()
-states = {}
-
-
-def get_state(uid):
-    return states.setdefault(uid, {"step": None, "data": {}})
-
-
-def clear_state(uid):
-    states.pop(uid, None)
 
 
 # ───────────────────────── API بله ─────────────────────────
@@ -312,16 +396,15 @@ def api(method, **kwargs):
             log.warning("api %s: %s", method, data)
         return data
     except Exception as e:
-        log.exception("api %s error: %s", method, e)
+        log.warning("api error %s: %s", method, e)
         return {"ok": False, "description": str(e)}
 
 
-def send_message(chat_id, text, reply_markup=None, reply_to=None):
+def send_message(chat_id, text, reply_markup=None, **extra):
     payload = {"chat_id": chat_id, "text": text}
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    if reply_to:
-        payload["reply_to_message_id"] = reply_to
+    payload.update(extra)
     return api("sendMessage", **payload)
 
 
@@ -332,26 +415,22 @@ def answer_callback(cq_id, text=None):
     return api("answerCallbackQuery", **payload)
 
 
-def delete_message(chat_id, message_id):
-    return api("deleteMessage", chat_id=chat_id, message_id=message_id)
-
-
-def get_chat_member(chat_id, user_id):
-    return api("getChatMember", chat_id=chat_id, user_id=user_id)
-
-
 def get_chat(chat_id):
     return api("getChat", chat_id=chat_id)
+
+
+def delete_message(chat_id, message_id):
+    return api("deleteMessage", chat_id=chat_id, message_id=message_id)
 
 
 # ───────────────────────── کیبوردها ─────────────────────────
 def main_kb(is_admin=False):
     rows = [
-        [make_kb_btn("🟢 📝 ساخت پست")],
-        [make_kb_btn("🔵 👤 حساب کاربری"), make_kb_btn("🔵 ✍️ امضا زیر پیام")],
-        [make_kb_btn("🟢 🏆 لیدربورد"), make_kb_btn("🔵 🔗 دعوت دوستان")],
-        [make_kb_btn("🔵 🎫 تیکت و پشتیبانی"), make_kb_btn("🔵 🤖 ربات‌های دیگر")],
-        [make_kb_btn("🔵 📖 راهنما")],
+        [make_kb_btn("📝 ساخت پست", style="success")],
+        [make_kb_btn("👤 حساب کاربری"), make_kb_btn("✍️ امضا زیر پیام")],
+        [make_kb_btn("🏆 لیدربورد", style="success"), make_kb_btn("🔗 دعوت دوستان")],
+        [make_kb_btn("🎫 تیکت و پشتیبانی"), make_kb_btn("🤖 ربات‌های دیگر")],
+        [make_kb_btn("📖 راهنما")],
     ]
     return {"keyboard": rows, "resize_keyboard": True}
 
@@ -365,7 +444,14 @@ def inline(rows):
 
 
 def plus_editor_markup(buttons, current_row):
+    """اول فقط یک ➕؛ بعد از اضافه شدن دکمه، چیدمان کامل."""
     rows = []
+    has_any = bool(buttons) or bool(current_row)
+
+    if not has_any:
+        # فقط یک ➕
+        return inline([[{"text": "➕", "callback_data": "plus:same", "style": "primary"}]])
+
     for row in buttons or []:
         line = []
         for b in row:
@@ -377,6 +463,7 @@ def plus_editor_markup(buttons, current_row):
             line.append(cell)
         if line:
             rows.append(line)
+
     cur = list(current_row or [])
     line = []
     for b in cur:
@@ -418,6 +505,8 @@ def get_sub(uid):
 
 
 def is_sub_active(uid):
+    if uid == ADMIN_ID:
+        return True
     sub = get_sub(uid)
     if not sub or not sub.get("expires_at"):
         return False
@@ -479,38 +568,26 @@ def apply_referral_reward(referrer_id):
     return count
 
 
-def revoke_sub(uid):
-    db.execute("DELETE FROM star_subs WHERE user_id=?", (uid,))
-
-
-def count_users():
-    row = db.execute("SELECT COUNT(*) AS c FROM star_users", fetch="one")
-    return row["c"] if row else 0
-
-
-def leaderboard_text(limit=15):
+def leaderboard_text():
     rows = db.execute(
-        "SELECT user_id, ref_count FROM star_users WHERE COALESCE(ref_count,0) > 0 ORDER BY ref_count DESC LIMIT ?",
-        (limit,),
+        "SELECT user_id, ref_count FROM star_users WHERE ref_count > 0 ORDER BY ref_count DESC LIMIT 20",
         fetch="all",
     ) or []
     if not rows:
         return "🏆 *لیدربورد دعوت*\n\nهنوز دعوتی ثبت نشده."
     lines = ["🏆 *لیدربورد دعوت*\n", "رتبه | آیدی عددی | دعوت موفق"]
     for i, r in enumerate(rows, 1):
-        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, f"{i}.")
-        lines.append(f"{medal} `{r['user_id']}` — *{int(r.get('ref_count') or 0)}*")
-    lines.append("\n_نام کاربران نمایش داده نمی‌شود._")
+        lines.append(f"{i}. `{r['user_id']}` — *{r['ref_count']}*")
     return "\n".join(lines)
 
 
 # ───────────────────────── تیکت ─────────────────────────
-def new_tracking():
+def _new_tracking():
     return "ST" + "".join(secrets.choice(string.digits) for _ in range(8))
 
 
 def create_ticket(uid, text):
-    tracking = new_tracking()
+    tracking = _new_tracking()
     now = datetime.utcnow().isoformat()
     if db.kind == "pg":
         db.execute(
@@ -524,16 +601,15 @@ def create_ticket(uid, text):
             (tid, 0, text, now),
         )
     else:
-        row = db.execute("SELECT COALESCE(MAX(id),0)+1 AS n FROM star_tickets", fetch="one")
-        tid = row["n"]
         db.execute(
-            "INSERT INTO star_tickets (id, tracking, user_id, status, created_at) VALUES (?,?,?,?,?)",
-            (tid, tracking, uid, "open", now),
+            "INSERT INTO star_tickets (tracking, user_id, status, created_at) VALUES (?,?,?,?)",
+            (tracking, uid, "open", now),
         )
-        mid = db.execute("SELECT COALESCE(MAX(id),0)+1 AS n FROM star_ticket_msgs", fetch="one")["n"]
+        row = db.execute("SELECT id FROM star_tickets WHERE tracking=?", (tracking,), fetch="one")
+        tid = row["id"]
         db.execute(
-            "INSERT INTO star_ticket_msgs (id, ticket_id, from_admin, text, created_at) VALUES (?,?,?,?,?)",
-            (mid, tid, 0, text, now),
+            "INSERT INTO star_ticket_msgs (ticket_id, from_admin, text, created_at) VALUES (?,?,?,?)",
+            (tid, 0, text, now),
         )
     return tracking, tid
 
@@ -548,34 +624,63 @@ def close_ticket(tr):
 
 def add_ticket_msg(ticket_id, from_admin, text):
     now = datetime.utcnow().isoformat()
-    if db.kind == "pg":
-        db.execute(
-            "INSERT INTO star_ticket_msgs (ticket_id, from_admin, text, created_at) VALUES (?,?,?,?)",
-            (ticket_id, 1 if from_admin else 0, text, now),
-        )
+    db.execute(
+        "INSERT INTO star_ticket_msgs (ticket_id, from_admin, text, created_at) VALUES (?,?,?,?)",
+        (ticket_id, 1 if from_admin else 0, text, now),
+    )
+
+
+# ───────────────────────── state ─────────────────────────
+def get_state(uid):
+    row = db.execute("SELECT step, data FROM star_states WHERE user_id=?", (uid,), fetch="one")
+    if not row:
+        return {"step": None, "data": {}}
+    try:
+        data = json.loads(row["data"] or "{}")
+    except Exception:
+        data = {}
+    return {"step": row["step"], "data": data}
+
+
+def set_state(uid, step, data=None):
+    if data is None:
+        st = get_state(uid)
+        data = st.get("data") or {}
+    raw = json.dumps(data, ensure_ascii=False)
+    row = db.execute("SELECT user_id FROM star_states WHERE user_id=?", (uid,), fetch="one")
+    if row:
+        db.execute("UPDATE star_states SET step=?, data=? WHERE user_id=?", (step, raw, uid))
     else:
-        mid = db.execute("SELECT COALESCE(MAX(id),0)+1 AS n FROM star_ticket_msgs", fetch="one")["n"]
-        db.execute(
-            "INSERT INTO star_ticket_msgs (id, ticket_id, from_admin, text, created_at) VALUES (?,?,?,?,?)",
-            (mid, ticket_id, 1 if from_admin else 0, text, now),
-        )
+        db.execute("INSERT INTO star_states (user_id, step, data) VALUES (?,?,?)", (uid, step, raw))
 
 
-def ticket_messages(ticket_id):
-    return db.execute(
-        "SELECT * FROM star_ticket_msgs WHERE ticket_id=? ORDER BY id",
-        (ticket_id,),
-        fetch="all",
-    ) or []
+def clear_state(uid):
+    db.execute("DELETE FROM star_states WHERE user_id=?", (uid,))
 
 
-# ───────────────────────── محتوا و پست ─────────────────────────
+# monkey-patch helpers so existing code using st["step"] works
+class StateProxy(dict):
+    def __init__(self, uid):
+        self._uid = uid
+        st = get_state(uid)
+        super().__init__(step=st["step"], data=st.get("data") or {})
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        set_state(self._uid, self.get("step"), self.get("data") or {})
+
+
+def get_state_proxy(uid):
+    return StateProxy(uid)
+
+
+# ───────────────────────── محتوا و ارسال ─────────────────────────
 def extract_content_from_message(msg):
     content = {"text": None, "file_id": None, "kind": "text"}
-    if msg.get("text"):
+    if msg.get("text") and not msg.get("photo") and not msg.get("document"):
         content["text"] = msg["text"]
         content["kind"] = "text"
-    elif msg.get("caption"):
+    elif msg.get("caption") is not None or msg.get("photo") or msg.get("video") or msg.get("document"):
         content["text"] = msg.get("caption")
     if msg.get("photo"):
         content["file_id"] = msg["photo"][-1]["file_id"]
@@ -669,8 +774,29 @@ def parse_command_buttons(text):
     return rows
 
 
+def save_pending_post(uid, payload):
+    code = secrets.token_hex(4)
+    now = datetime.utcnow().isoformat()
+    db.execute(
+        "INSERT INTO star_pending_posts (code, user_id, payload, created_at) VALUES (?,?,?,?)",
+        (code, uid, json.dumps(payload, ensure_ascii=False), now),
+    )
+    return code
+
+
+def get_pending_post(code):
+    row = db.execute("SELECT * FROM star_pending_posts WHERE code=?", (code,), fetch="one")
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload"])
+    except Exception:
+        payload = {}
+    return {"user_id": row["user_id"], "payload": payload}
+
+
 def start_create_post(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     st["step"] = "wait_content"
     st["data"] = {}
     send_message(
@@ -683,7 +809,7 @@ def start_create_post(chat_id, uid):
 
 
 def after_content(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     st["step"] = "choose_btn_mode"
     kb = inline(
         [
@@ -699,13 +825,13 @@ def after_content(chat_id, uid):
 
 
 def show_preview(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     st["step"] = "preview"
     buttons = st["data"].get("buttons") or []
     prev = format_preview(st["data"].get("content") or {}, buttons)
     kb = {
         "keyboard": [
-            [make_kb_btn("🟢 ✅ درست است"), make_kb_btn("🔵 ✏️ نیاز به اصلاح دارد")],
+            [make_kb_btn("✅ درست است", style="success"), make_kb_btn("✏️ نیاز به اصلاح دارد")],
             [make_kb_btn("🔙 بازگشت")],
         ],
         "resize_keyboard": True,
@@ -715,7 +841,7 @@ def show_preview(chat_id, uid):
 
 
 def ask_channel(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     st["step"] = "wait_channel"
     send_message(
         chat_id,
@@ -729,10 +855,11 @@ def ask_channel(chat_id, uid):
 
 
 def ask_send_method(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     data = st["data"]
     ch = data.get("channel_id")
     sub = get_sub(uid)
+    # امضا
     if sub and sub.get("signature_text") and sub.get("channel_id"):
         sch = str(sub["channel_id"])
         chs = str(ch)
@@ -741,7 +868,7 @@ def ask_send_method(chat_id, uid):
             st["step"] = "ask_include_sig"
             kb = {
                 "keyboard": [
-                    [make_kb_btn("🟢 ✅ بله، امضا اضافه شود"), make_kb_btn("🔴 ❌ نه، بدون امضا")],
+                    [make_kb_btn("✅ بله، امضا اضافه شود", style="success"), make_kb_btn("❌ نه، بدون امضا", style="danger")],
                     [make_kb_btn("🔙 بازگشت")],
                 ],
                 "resize_keyboard": True,
@@ -754,11 +881,24 @@ def ask_send_method(chat_id, uid):
                 reply_markup=kb,
             )
             return
+    # اگر اشتراک فعال → انتخاب روش ارسال
+    if is_sub_active(uid):
+        st["step"] = "choose_send_method"
+        kb = {
+            "keyboard": [
+                [make_kb_btn("📤 ارسال مستقیم در کانال", style="success")],
+                [make_kb_btn("⌨️ ارسال با دستور")],
+                [make_kb_btn("🔙 بازگشت")],
+            ],
+            "resize_keyboard": True,
+        }
+        send_message(chat_id, "روش ارسال را انتخاب کنید:", reply_markup=kb)
+        return
     do_direct_send(chat_id, uid)
 
 
 def do_direct_send(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     data = apply_signature_if_needed(dict(st["data"]))
     ch = data.get("channel_id")
     r = send_post_payload(ch, data)
@@ -781,27 +921,45 @@ def do_direct_send(chat_id, uid):
         send_message(chat_id, "❌ ارسال ناموفق بود.\n%s" % (r.get("description") or ""), reply_markup=main_kb())
 
 
+def do_command_send(chat_id, uid):
+    st = get_state_proxy(uid)
+    data = apply_signature_if_needed(dict(st["data"]))
+    code = save_pending_post(uid, data)
+    clear_state(uid)
+    send_message(
+        chat_id,
+        "✅ پست ذخیره شد.\n\n"
+        "در کانال یا گروهی که ربات عضو است این دستور را بفرستید:\n\n"
+        f"`/start {code}`\n\n"
+        "ربات همان پست را ارسال می‌کند (و در صورت امکان پیام دستور را پاک می‌کند).",
+        reply_markup=main_kb(),
+    )
+
+
 def show_account(chat_id, uid, user):
     sub = get_sub(uid)
-    active = is_sub_active(uid)
-    exp = (sub or {}).get("expires_at")
-    plan = (sub or {}).get("plan") or "—"
-    ch = (sub or {}).get("channel_id") or "—"
-    sig = "دارد" if (sub or {}).get("signature_text") else "ندارد"
-    row = db.execute("SELECT ref_count FROM star_users WHERE user_id=?", (uid,), fetch="one")
-    refs = int((row or {}).get("ref_count") or 0)
     name = user.get("first_name") or "—"
     uname = ("@" + user["username"]) if user.get("username") else "—"
-    status = "✅ فعال" if active else "❌ غیرفعال"
+    active = is_sub_active(uid)
+    plan = (sub or {}).get("plan") or "—"
+    rem = remaining_text((sub or {}).get("expires_at")) if sub else "ندارد"
+    exp_j = to_jalali((sub or {}).get("expires_at")) if sub and sub.get("expires_at") else "—"
+    if uid == ADMIN_ID:
+        plan = "lifetime"
+        rem = "همیشگی"
+        exp_j = "—"
+    ch = (sub or {}).get("channel_id") or "—"
+    sig = "دارد" if (sub or {}).get("signature_text") else "ندارد"
+    refs = (db.execute("SELECT ref_count FROM star_users WHERE user_id=?", (uid,), fetch="one") or {}).get("ref_count") or 0
     text = (
         "👤 *حساب کاربری*\n\n"
         f"🆔 آیدی عددی: `{uid}`\n"
         f"📛 نام: {name}\n"
         f"🔗 یوزرنیم: {uname}\n\n"
-        f"📦 وضعیت اشتراک: {status}\n"
+        f"📦 وضعیت اشتراک: {'✅ فعال' if active else '❌ غیرفعال'}\n"
         f"🗓 پلن: {plan}\n"
-        f"⏳ مانده: {remaining_text(exp)}\n"
-        f"📅 تاریخ اتمام (شمسی): {to_jalali(exp) if exp else '—'}\n"
+        f"⏳ مانده: {rem}\n"
+        f"📅 تاریخ اتمام (شمسی): {exp_j}\n"
         f"📢 کانال امضا: {ch}\n"
         f"✍️ امضا: {sig}\n\n"
         f"🔗 دعوت‌های موفق: *{refs}*"
@@ -810,67 +968,57 @@ def show_account(chat_id, uid, user):
 
 
 def show_help(chat_id):
-    send_message(
-        chat_id,
+    text = (
         "📖 *راهنمای استار*\n\n"
         "1️⃣ ساخت پست: مطلب (متن/عکس/فیلم/فایل) را بفرستید.\n"
-        "2️⃣ نوع دکمه را انتخاب کنید (دستوری / دستی / بدون دکمه).\n"
+        "2️⃣ نوع دکمه را انتخاب کنید (دستوری / با ➕ / بدون دکمه).\n"
         "3️⃣ پیش‌نمایش را تأیید کنید و کانال مقصد را بفرستید.\n"
-        "4️⃣ پست مستقیم در کانال ارسال می‌شود.\n\n"
+        "4️⃣ پست مستقیم در کانال ارسال می‌شود.\n"
+        "5️⃣ اگر اشتراک فعال باشد، گزینه «ارسال با دستور» هم دارید.\n\n"
         "🎨 *دکمه رنگی*\n"
-        "اول متن دکمه یکی از این ایموجی‌ها را بگذارید:\n"
-        "🔴 متن → دکمه *قرمز*\n"
-        "🔵 متن → دکمه *سبز کم‌رنگ*\n"
-        "🟢 متن → دکمه *سبز تیره*\n"
-        "مثال: `🔴 عضویت` یا `🟢 دانلود`\n"
-        "⚠️ برای دیدن رنگ‌ها آخرین نسخه بله را از bale.ai نصب کنید.\n\n"
+        "اول متن دکمه بگذارید:\n"
+        "🔴 قرمز | 🔵 سبز کم‌رنگ | 🟢 سبز تیره\n"
+        "مثال: `🔴 عضویت کانال`\n\n"
         "📋 *دکمه کپی*\n"
-        "در قسمت لینک، متن را بین دو `%` بگذارید:\n"
-        "`%کد-تخفیف%`\n"
-        "با لمس دکمه، متن وسط به‌صورت خودکار کپی می‌شود.\n\n"
-        "⌨️ *فرمت دستوری*\n"
-        "هر خط یک ردیف؛ دکمه‌های یک ردیف با `&&`:\n"
-        "`🔴 کانال - https://ble.ir/xxx`\n"
-        "`🔵 ربات - https://ble.ir/bot && 🟢 کپی - %کد123%`\n\n"
+        "لینک را بین دو `%` بگذارید:\n"
+        "مثال: `%کد-تخفیف%`\n\n"
         "✍️ امضا: با اشتراک فعال، کانال و متن امضا را تنظیم کنید.\n"
         "🔗 دعوت: هر ۳ دعوت موفق = ۱ ماه اشتراک (تا ۱۲ ماه).\n"
         "🏆 لیدربورد: بیشترین دعوت‌ها (فقط آیدی عددی).\n"
         "🎫 پشتیبانی: از دکمه تیکت استفاده کنید.\n\n"
-        "دستورات: /start — /restart",
-        reply_markup=main_kb(),
+        "دستورات: /start — /restart\n"
+        "⚠️ برای دیدن رنگ دکمه‌ها آخرین نسخه بله را از bale.ai نصب کنید."
     )
+    send_message(chat_id, text, reply_markup=main_kb())
 
 
 def show_other_bots(chat_id):
-    send_message(
-        chat_id,
+    text = (
         "🤖 *ربات‌های دیگر ما*\n\n"
-        "🧬 شبیه‌ساز زندگی\n@Shabihsaz_zendegi_bot\n\n"
-        "🧮 ماشین حساب مهندسی\n@Calculator5bot",
-        reply_markup=main_kb(),
+        "🎭 ربات شبیه‌ساز زندگی\n@Shabihsaz_zendegi_bot\n\n"
+        "🧮 ماشین حساب مهندسی\n@Calculator5bot"
     )
+    send_message(chat_id, text, reply_markup=main_kb())
 
 
 def show_invite(chat_id, uid):
-    link = "https://ble.ir/%s?start=ref_%s" % (BOT_USERNAME, uid)
-    row = db.execute("SELECT ref_count FROM star_users WHERE user_id=?", (uid,), fetch="one")
-    refs = int((row or {}).get("ref_count") or 0)
-    send_message(
-        chat_id,
+    refs = (db.execute("SELECT ref_count FROM star_users WHERE user_id=?", (uid,), fetch="one") or {}).get("ref_count") or 0
+    link = f"https://ble.ir/{BOT_USERNAME}?start=ref_{uid}"
+    text = (
         "🔗 *دعوت دوستان*\n\n"
         f"لینک اختصاصی شما:\n`{link}`\n\n"
         f"دعوت‌های موفق: *{refs}*\n"
-        "هر ۳ دعوت موفق = ۱ ماه اشتراک رایگان (تا سقف ۱۲ ماه).",
-        reply_markup=main_kb(),
+        "هر ۳ دعوت موفق = ۱ ماه اشتراک رایگان (تا سقف ۱۲ ماه)."
     )
+    send_message(chat_id, text, reply_markup=main_kb())
 
 
 def show_ticket_menu(chat_id, uid):
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     st["step"] = "ticket_menu"
     kb = {
         "keyboard": [
-            [make_kb_btn("🔵 💬 پیوی"), make_kb_btn("🟢 🤖 از داخل ربات")],
+            [make_kb_btn("💬 پیوی"), make_kb_btn("🤖 از داخل ربات", style="success")],
             [make_kb_btn("🔙 بازگشت")],
         ],
         "resize_keyboard": True,
@@ -896,11 +1044,11 @@ def show_signature_menu(chat_id, uid):
         )
         send_message(chat_id, "منوی اصلی:", reply_markup=main_kb())
         return
-    sub = get_sub(uid) or {}
-    if sub.get("channel_id") and sub.get("signature_text"):
+    sub = get_sub(uid)
+    if sub and sub.get("signature_text"):
         kb = {
             "keyboard": [
-                [make_kb_btn("🔵 ✏️ ویرایش متن امضا"), make_kb_btn("🔵 📢 تغییر کانال")],
+                [make_kb_btn("✏️ ویرایش متن امضا"), make_kb_btn("📢 تغییر کانال")],
                 [make_kb_btn("🔙 بازگشت")],
             ],
             "resize_keyboard": True,
@@ -910,11 +1058,11 @@ def show_signature_menu(chat_id, uid):
             f"✍️ امضای شما فعال است.\n\n📢 کانال: {sub.get('channel_id')}\nمتن:\n{sub.get('signature_text')}",
             reply_markup=kb,
         )
-        st = get_state(uid)
+        st = get_state_proxy(uid)
         st["step"] = "sig_menu"
         return
-    st = get_state(uid)
-    st["step"] = "sig_channel"
+    st = get_state_proxy(uid)
+    st["step"] = "sig_wait_channel"
     send_message(
         chat_id,
         "آیدی کانالی که می‌خواهید امضا زیر پست‌هایش بیاید را بفرستید (@ یا عددی). ربات باید ادمین باشد.",
@@ -930,184 +1078,182 @@ def handle_admin_text(chat_id, uid, text, msg):
         send_message(
             chat_id,
             "🛠 *راهنمای ادمین*\n\n"
-            f"👥 تعداد کاربران: `{count_users()}`\n\n"
-            "فعال‌سازی:\n`برای ID اشتراک 1m فعال کن`\n(پلن: 1m / 3m / 1y)\n\n"
-            "لغو اشتراک:\n`لغو اشتراک ID`\n\n"
-            "اطلاع‌رسانی: `اطلاع رسانی ربات`\n"
+            "اطلاع رسانی ربات\n"
+            "فعال کردن اشتراک: `برای ID اشتراک 1m/3m/1y فعال کن`\n"
             "تیکت‌های باز: `تیکت های باز`\n"
             "بستن: `بستن تیکت ST...` یا ریپلای `تیکت ببند`\n"
             "مشاهده: `تیکت ST...`",
+            reply_markup=main_kb(),
         )
         return True
-    if t in ("اطلاع رسانی ربات", "اطلاع‌رسانی ربات"):
-        st = get_state(uid)
+    if t == "اطلاع رسانی ربات":
+        st = get_state_proxy(uid)
         st["step"] = "admin_broadcast"
-        send_message(chat_id, "پیام اطلاع‌رسانی را بفرستید (متن/عکس/فایل/فوروارد):", reply_markup=back_kb())
+        send_message(chat_id, "پیام خود را بفرستید (متن/عکس/فایل/فوروارد):", reply_markup=back_kb())
         return True
     if t in ("تیکت های باز", "تیکت‌های باز", "تیکتهای باز"):
-        rows = db.execute(
-            "SELECT tracking, user_id FROM star_tickets WHERE status=? ORDER BY id DESC LIMIT 50",
-            ("open",),
-            fetch="all",
-        ) or []
+        rows = db.execute("SELECT * FROM star_tickets WHERE status='open' ORDER BY id DESC LIMIT 30", fetch="all") or []
         if not rows:
             send_message(chat_id, "تیکت بازی وجود ندارد.")
             return True
         lines = [f"🎫 تیکت‌های باز ({len(rows)}):"]
         for r in rows:
-            lines.append(f"• `{r['tracking']}` — user `{r['user_id']}`")
+            lines.append(f"`{r['tracking']}` — کاربر `{r['user_id']}`")
         send_message(chat_id, "\n".join(lines))
         return True
-    mact = re.search(r"برای\s+(\d+)\s+اشتراک\s+(1m|3m|1y)\s+فعال\s*کن", t, re.I)
-    if mact:
-        target, plan = int(mact.group(1)), mact.group(2).lower()
-        activate_sub(target, plan)
-        send_message(chat_id, f"✅ اشتراک `{plan}` برای `{target}` فعال شد.")
+    m = re.match(r"برای\s+(\d+)\s+اشتراک\s+(1m|3m|1y|lifetime)\s+فعال\s*کن", t, re.I)
+    if m:
+        target = int(m.group(1))
+        plan = m.group(2).lower()
+        if plan == "lifetime":
+            far = (datetime.utcnow() + timedelta(days=36500)).isoformat()
+            row = get_sub(target)
+            if row:
+                db.execute("UPDATE star_subs SET plan=?, expires_at=? WHERE user_id=?", ("lifetime", far, target))
+            else:
+                db.execute(
+                    "INSERT INTO star_subs (user_id, plan, expires_at, channel_id, signature_text, can_edit) VALUES (?,?,?,?,?,?)",
+                    (target, "lifetime", far, None, None, 0),
+                )
+            exp = far
+        else:
+            exp = activate_sub(target, plan)
+        send_message(chat_id, f"✅ اشتراک {plan} برای `{target}` فعال شد.\nاتمام: {to_jalali(exp)}")
         send_message(target, f"✅ اشتراک شما ({plan}) فعال شد.\nاز منوی «✍️ امضا زیر پیام» ادامه دهید.")
         return True
-    mrev = re.search(r"لغو\s*اشتراک\s+(\d+)", t)
-    if mrev:
-        target = int(mrev.group(1))
-        revoke_sub(target)
-        send_message(chat_id, f"✅ اشتراک `{target}` لغو شد.")
-        try:
-            send_message(target, "اشتراک شما لغو شد.")
-        except Exception:
-            pass
-        return True
-    mclose = re.search(r"بستن\s*تیکت\s*(ST\d+)", text, re.I)
-    if mclose:
-        tr = mclose.group(1)
+    if t.startswith("بستن تیکت "):
+        tr = t.replace("بستن تیکت ", "").strip()
         close_ticket(tr)
-        send_message(chat_id, f"✅ تیکت `{tr}` بسته شد.")
-        tk = get_ticket_by_tracking(tr)
-        if tk:
-            try:
-                send_message(tk["user_id"], f"🔒 تیکت `{tr}` توسط پشتیبانی بسته شد.")
-            except Exception:
-                pass
+        send_message(chat_id, f"تیکت `{tr}` بسته شد.")
         return True
-    mview = re.search(r"تیکت\s+(ST\d+)", text, re.I)
-    if mview:
-        tr = mview.group(1)
+    if t.startswith("تیکت "):
+        tr = t.replace("تیکت ", "").strip()
         tk = get_ticket_by_tracking(tr)
         if not tk:
-            send_message(chat_id, "تیکت پیدا نشد.")
+            send_message(chat_id, "پیدا نشد.")
             return True
-        body = [f"🎫 تیکت `{tr}` | status={tk['status']} | user=`{tk['user_id']}`"]
-        for m in ticket_messages(tk["id"]):
-            who = "ادمین" if m.get("from_admin") else "کاربر"
-            body.append(f"[{who}] {m.get('text')}")
-        send_message(chat_id, "\n".join(body)[:4000])
+        msgs = db.execute(
+            "SELECT * FROM star_ticket_msgs WHERE ticket_id=? ORDER BY id",
+            (tk["id"],),
+            fetch="all",
+        ) or []
+        lines = [f"تیکت `{tr}` — کاربر `{tk['user_id']}` — {tk['status']}"]
+        for mrow in msgs:
+            who = "ادمین" if mrow["from_admin"] else "کاربر"
+            lines.append(f"[{who}] {mrow['text']}")
+        send_message(chat_id, "\n".join(lines)[:3500])
         return True
-    if t in ("تیکت ببند", "بستن تیکت") and msg.get("reply_to_message"):
-        rt = (msg["reply_to_message"].get("text") or "")
-        m = re.search(r"(ST\d+)", rt)
-        if m:
-            tr = m.group(1)
+    # ریپلای تیکت ببند
+    if msg.get("reply_to_message") and "تیکت ببند" in t:
+        # ساده: از متن پیام قبلی tracking را پیدا کن
+        prev = msg["reply_to_message"].get("text") or ""
+        found = re.search(r"(ST\d+)", prev)
+        if found:
+            tr = found.group(1)
             close_ticket(tr)
-            send_message(chat_id, f"✅ تیکت `{tr}` بسته شد.")
+            send_message(chat_id, f"تیکت `{tr}` بسته شد.")
             tk = get_ticket_by_tracking(tr)
             if tk:
-                try:
-                    send_message(tk["user_id"], f"🔒 تیکت `{tr}` بسته شد.")
-                except Exception:
-                    pass
-            return True
+                send_message(tk["user_id"], f"🔒 تیکت `{tr}` بسته شد.")
+        return True
     return False
 
 
-def handle_start(chat_id, user, text):
-    uid = user["id"]
-    parts = (text or "").split(maxsplit=1)
-    arg = parts[1].strip() if len(parts) == 2 else ""
-    if arg.lower() == "restart":
-        clear_state(uid)
-        ensure_user(user)
-        send_message(chat_id, "به منوی اصلی برگشتید.", reply_markup=main_kb())
-        return
-    referred_by = None
-    if arg.startswith("ref_"):
-        try:
-            referred_by = int(arg[4:].strip())
-            if referred_by == uid:
-                referred_by = None
-        except Exception:
-            referred_by = None
-    is_new = ensure_user(user, referred_by=referred_by)
-    if is_new and referred_by:
-        ref_row = db.execute("SELECT user_id FROM star_users WHERE user_id=?", (referred_by,), fetch="one")
-        if ref_row:
-            apply_referral_reward(referred_by)
-    send_message(
-        chat_id,
-        "🌟 سلام! به ربات *استار* خوش آمدید.\n\n"
-        "با من می‌تونی:\n"
-        "📝 پست با دکمه شیشه‌ای و *رنگی* بسازی\n"
-        "📋 دکمه کپی خودکار بسازی\n"
-        "📢 پست را مستقیم به کانال بفرستی\n"
-        "✍️ امضا زیر پست‌های کانالت بذاری\n"
-        "🎫 تیکت و پشتیبانی بگیری\n"
-        "🔗 دوستان را دعوت کن و اشتراک رایگان بگیر\n\n"
-        "👇 از دکمه‌های پایین شروع کن.",
-        reply_markup=main_kb(),
-    )
-
-
+# ───────────────────────── پردازش پیام ─────────────────────────
 def process_message(msg):
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
-    chat_type = chat.get("type")
     user = msg.get("from") or {}
     uid = user.get("id")
     text = (msg.get("text") or "").strip()
-    if not uid or not chat_id:
-        return
-    is_private = chat_type == "private"
-    if is_private and text.strip().lower() in ("/restart", "restart"):
-        clear_state(uid)
-        ensure_user(user)
-        send_message(chat_id, "به منوی اصلی برگشتید.", reply_markup=main_kb())
-        return
-    if text.startswith("/start"):
+    is_private = chat.get("type") == "private"
+
+    # /start code برای ارسال پست ذخیره‌شده (در گروه/کانال/خصوصی)
+    if text.startswith("/start "):
+        arg = text.split(maxsplit=1)[1].strip()
+        if arg.startswith("ref_"):
+            if is_private:
+                try:
+                    ref_id = int(arg.replace("ref_", ""))
+                except Exception:
+                    ref_id = None
+                is_new = ensure_user(user, referred_by=ref_id if ref_id and ref_id != uid else None)
+                if is_new and ref_id and ref_id != uid:
+                    apply_referral_reward(ref_id)
+                send_message(
+                    chat_id,
+                    f"سلام {user.get('first_name') or ''} 👋\nبه ربات *استار* خوش آمدید.\nاز دکمه‌های پایین استفاده کنید.",
+                    reply_markup=main_kb(),
+                )
+            return
+        # کد پست
+        pending = get_pending_post(arg)
+        if pending:
+            payload = pending["payload"]
+            r = send_post_payload(chat_id, payload)
+            try:
+                delete_message(chat_id, msg.get("message_id"))
+            except Exception:
+                pass
+            if is_private and uid:
+                send_message(uid, "✅ پست با دستور ارسال شد." if r.get("ok") else "❌ ارسال ناموفق.")
+            return
+
+    if text in ("/start", "/restart", "شروع"):
         if is_private:
-            handle_start(chat_id, user, text)
+            ensure_user(user)
+            clear_state(uid)
+            send_message(
+                chat_id,
+                f"سلام {user.get('first_name') or ''} 👋\nبه ربات *استار* خوش آمدید.\nاز دکمه‌های پایین استفاده کنید.",
+                reply_markup=main_kb(),
+            )
         return
-    if not is_private:
+
+    if not is_private and not text.startswith("/"):
         return
+
+    if not uid:
+        return
+
     ensure_user(user)
-    st = get_state(uid)
+    st = get_state_proxy(uid)
     step = st.get("step")
+
     if text in ("🔙 بازگشت", "بازگشت"):
         clear_state(uid)
         send_message(chat_id, "منوی اصلی:", reply_markup=main_kb())
         return
-    if text in ("🟢 📝 ساخت پست", "📝 ساخت پست", "ساخت پست"):
+
+    # منوی اصلی (بدون پیشوند رنگی)
+    if text in ("📝 ساخت پست", "ساخت پست", "🟢 📝 ساخت پست"):
         start_create_post(chat_id, uid)
         return
-    if text in ("🔵 👤 حساب کاربری", "👤 حساب کاربری", "حساب کاربری"):
+    if text in ("👤 حساب کاربری", "حساب کاربری", "🔵 👤 حساب کاربری"):
         show_account(chat_id, uid, user)
         return
-    if text in ("🔵 ✍️ امضا زیر پیام", "✍️ امضا زیر پیام", "امضا زیر پیام"):
+    if text in ("✍️ امضا زیر پیام", "امضا زیر پیام", "🔵 ✍️ امضا زیر پیام"):
         show_signature_menu(chat_id, uid)
         return
-    if text in ("🟢 🏆 لیدربورد", "🏆 لیدربورد", "لیدربورد"):
+    if text in ("🏆 لیدربورد", "لیدربورد", "🟢 🏆 لیدربورد"):
         send_message(chat_id, leaderboard_text(), reply_markup=main_kb())
         return
-    if text in ("🔵 🔗 دعوت دوستان", "🔗 دعوت دوستان", "دعوت دوستان"):
+    if text in ("🔗 دعوت دوستان", "دعوت دوستان", "🔵 🔗 دعوت دوستان"):
         show_invite(chat_id, uid)
         return
-    if text in ("🔵 🎫 تیکت و پشتیبانی", "🎫 تیکت و پشتیبانی", "تیکت و پشتیبانی"):
+    if text in ("🎫 تیکت و پشتیبانی", "تیکت و پشتیبانی", "🔵 🎫 تیکت و پشتیبانی"):
         show_ticket_menu(chat_id, uid)
         return
-    if text in ("🔵 🤖 ربات‌های دیگر", "🤖 ربات‌های دیگر", "ربات‌های دیگر ما"):
+    if text in ("🤖 ربات‌های دیگر", "ربات‌های دیگر ما", "🔵 🤖 ربات‌های دیگر"):
         show_other_bots(chat_id)
         return
-    if text in ("🔵 📖 راهنما", "📖 راهنما", "راهنما"):
+    if text in ("📖 راهنما", "راهنما", "🔵 📖 راهنما"):
         show_help(chat_id)
         return
+
     if uid == ADMIN_ID and handle_admin_text(chat_id, uid, text, msg):
         return
+
     if step == "admin_broadcast" and uid == ADMIN_ID:
         users = db.execute("SELECT user_id FROM star_users", fetch="all") or []
         ok = fail = 0
@@ -1124,17 +1270,20 @@ def process_message(msg):
         clear_state(uid)
         send_message(chat_id, f"ارسال شد. موفق: {ok} | ناموفق: {fail}", reply_markup=main_kb())
         return
+
     if step == "ticket_menu":
-        if text in ("🔵 💬 پیوی", "💬 پیوی", "پیوی"):
+        if text in ("💬 پیوی", "پیوی", "🔵 💬 پیوی"):
             clear_state(uid)
             send_message(chat_id, f"برای پشتیبانی در پیوی پیام دهید:\n{SUPPORT_USER}", reply_markup=main_kb())
             return
-        if text in ("🟢 🤖 از داخل ربات", "🤖 از داخل ربات", "از داخل ربات"):
+        if text in ("🤖 از داخل ربات", "از داخل ربات", "🟢 🤖 از داخل ربات"):
             st["step"] = "ticket_wait"
             send_message(chat_id, "لطفاً پیام خودتان را بفرستید:", reply_markup=back_kb())
             return
-    if step == "ticket_wait" and text:
-        tracking, tid = create_ticket(uid, text)
+
+    if step == "ticket_wait" and (text or msg.get("photo") or msg.get("document")):
+        body = text or "[رسانه]"
+        tracking, tid = create_ticket(uid, body)
         clear_state(uid)
         send_message(
             chat_id,
@@ -1146,8 +1295,9 @@ def process_message(msg):
             {"text": "💬 پاسخ", "callback_data": f"treply:{tracking}", "style": "primary"},
             {"text": "🗑 بستن تیکت", "callback_data": f"tclose:{tracking}", "style": "danger"},
         ]])
-        send_message(ADMIN_ID, f"🎫 *تیکت جدید*\n\n🔢 `{tracking}`\n🆔 `{uid}`\n👤 {uname}\n\n{text}", reply_markup=kb)
+        send_message(ADMIN_ID, f"🎫 *تیکت جدید*\n\n🔢 `{tracking}`\n🆔 `{uid}`\n👤 {uname}\n\n{body}", reply_markup=kb)
         return
+
     if step and step.startswith("admin_reply_ticket:") and uid == ADMIN_ID and text:
         tr = step.split(":", 1)[1]
         tk = get_ticket_by_tracking(tr)
@@ -1161,14 +1311,15 @@ def process_message(msg):
             {"text": "💬 پاسخ", "callback_data": f"ureply:{tr}", "style": "primary"},
             {"text": "🗑 بستن تیکت", "callback_data": f"uclose:{tr}", "style": "danger"},
         ]])
-        send_message(tk["user_id"], f"💬 پاسخ پشتیبانی (تیکت `{tr}`):\n\n{text}", reply_markup=kb)
+        send_message(tk["user_id"], f"📩 پاسخ پشتیبانی (تیکت `{tr}`):\n\n{text}", reply_markup=kb)
         send_message(chat_id, "ارسال شد.")
         return
+
     if step and step.startswith("user_reply_ticket:") and text:
         tr = step.split(":", 1)[1]
         tk = get_ticket_by_tracking(tr)
-        if not tk or tk.get("status") != "open" or tk["user_id"] != uid:
-            send_message(chat_id, "تیکت باز نیست.")
+        if not tk or tk.get("status") != "open":
+            send_message(chat_id, "تیکت باز نیست.", reply_markup=main_kb())
             clear_state(uid)
             return
         add_ticket_msg(tk["id"], False, text)
@@ -1177,163 +1328,151 @@ def process_message(msg):
             {"text": "💬 پاسخ", "callback_data": f"treply:{tr}", "style": "primary"},
             {"text": "🗑 بستن تیکت", "callback_data": f"tclose:{tr}", "style": "danger"},
         ]])
-        send_message(ADMIN_ID, f"💬 پاسخ کاربر تیکت `{tr}` (`{uid}`):\n\n{text}", reply_markup=kb)
+        send_message(ADMIN_ID, f"📩 پاسخ کاربر تیکت `{tr}`:\n🆔 `{uid}`\n\n{text}", reply_markup=kb)
         send_message(chat_id, "پیام شما ارسال شد.", reply_markup=main_kb())
         return
-    if step == "sig_channel" and text:
-        st["data"]["sig_ch"] = text.strip()
-        st["step"] = "sig_can_edit"
+
+    # امضا
+    if step == "sig_menu":
+        if "ویرایش" in text:
+            st["step"] = "sig_wait_text"
+            send_message(chat_id, "متن جدید امضا را بفرستید:", reply_markup=back_kb())
+            return
+        if "تغییر کانال" in text or "کانال" in text:
+            st["step"] = "sig_wait_channel"
+            send_message(chat_id, "آیدی کانال جدید را بفرستید:", reply_markup=back_kb())
+            return
+
+    if step == "sig_wait_channel" and text:
+        st["data"]["sig_channel"] = text.strip()
+        st["step"] = "sig_wait_edit_perm"
         kb = {
             "keyboard": [
-                [make_kb_btn("🟢 ✅ بله"), make_kb_btn("🔴 ❌ خیر")],
+                [make_kb_btn("✅ بله، اجازه ویرایش دارد", style="success"), make_kb_btn("❌ خیر")],
                 [make_kb_btn("🔙 بازگشت")],
             ],
             "resize_keyboard": True,
         }
         send_message(chat_id, "آیا ربات اجازه *ویرایش پیام* در این کانال را دارد؟", reply_markup=kb)
         return
-    if step == "sig_can_edit":
-        if "بله" in text:
-            st["data"]["can_edit"] = 1
-        elif "خیر" in text:
-            st["data"]["can_edit"] = 0
-        else:
-            return
-        st["step"] = "sig_text"
+
+    if step == "sig_wait_edit_perm":
+        can = 1 if ("بله" in text or "✅" in text) else 0
+        st["data"]["sig_can_edit"] = can
+        st["step"] = "sig_wait_text"
         send_message(chat_id, "متن امضا را بفرستید:", reply_markup=back_kb())
         return
-    if step == "sig_text" and text:
-        ch = st["data"].get("sig_ch")
-        can_edit = st["data"].get("can_edit") or 0
+
+    if step == "sig_wait_text" and text:
+        ch = st["data"].get("sig_channel")
+        can = st["data"].get("sig_can_edit", 0)
         sub = get_sub(uid)
         if sub:
             db.execute(
                 "UPDATE star_subs SET channel_id=?, signature_text=?, can_edit=? WHERE user_id=?",
-                (ch, text, can_edit, uid),
+                (ch or sub.get("channel_id"), text, can, uid),
             )
         else:
+            far = (datetime.utcnow() + timedelta(days=30)).isoformat()
             db.execute(
                 "INSERT INTO star_subs (user_id, plan, expires_at, channel_id, signature_text, can_edit) VALUES (?,?,?,?,?,?)",
-                (uid, "active", (datetime.utcnow() + timedelta(days=1)).isoformat(), ch, text, can_edit),
+                (uid, "gift", far, ch, text, can),
             )
         clear_state(uid)
         send_message(chat_id, "✅ امضا ذخیره شد.", reply_markup=main_kb())
         return
-    if step == "sig_menu":
-        if "ویرایش متن" in text:
-            st["step"] = "sig_text"
-            st["data"]["sig_ch"] = (get_sub(uid) or {}).get("channel_id")
-            send_message(chat_id, "متن جدید امضا را بفرستید:", reply_markup=back_kb())
-            return
-        if "تغییر کانال" in text:
-            st["step"] = "sig_channel"
-            send_message(chat_id, "آیدی کانال جدید را بفرستید:", reply_markup=back_kb())
-            return
+
+    # ساخت پست
     if step == "wait_content":
         content = extract_content_from_message(msg)
         if not content.get("text") and not content.get("file_id"):
-            send_message(chat_id, "محتوای معتبر نفرستادید. دوباره تلاش کنید.")
+            send_message(chat_id, "مطلب معتبر بفرستید.", reply_markup=back_kb())
             return
         st["data"]["content"] = content
         after_content(chat_id, uid)
         return
+
     if step == "choose_btn_mode":
-        if "دستوری" in text:
-            st["step"] = "wait_cmd_buttons"
-            send_message(
-                chat_id,
-                "دکمه‌ها را با این فرمت بفرستید:\n\n"
-                "🔴 کانال ما - https://...\n"
-                "🔵 ربات ما - https://...\n\n"
-                "کپی: متن دکمه - %متن_کپی%\n"
-                "چند دکمه در یک ردیف با &&",
-                reply_markup=back_kb(),
-            )
-            return
-        if "با دکمه" in text or text == "➕":
-            st["step"] = "plus_menu"
-            st["data"]["buttons"] = []
-            st["data"]["current_row"] = []
-            send_message(
-                chat_id,
-                "حالت ➕ فعال شد.\nروی ➕ بزنید و متن و لینک دکمه را بفرستید.\n"
-                "برای رنگ: اول متن 🔴 یا 🔵 یا 🟢 بگذارید.\n"
-                "برای کپی: لینک را مثل %متن% بفرستید.",
-                reply_markup=plus_editor_markup([], []),
-            )
-            send_message(chat_id, "برای انصراف: 🔙 بازگشت", reply_markup=back_kb())
-            return
+        return
+
     if step == "wait_cmd_buttons" and text:
         rows = parse_command_buttons(text)
         if not rows:
-            send_message(chat_id, "فرمت نادرست است. دوباره بفرستید.")
+            send_message(chat_id, "فرمت نادرست است. دوباره بفرستید.", reply_markup=back_kb())
             return
         st["data"]["buttons"] = rows
         show_preview(chat_id, uid)
         return
+
     if step == "plus_text" and text:
         st["data"]["_btn_text"] = text
-        st["step"] = "plus_url"
-        send_message(
-            chat_id,
-            "لینک دکمه را بفرستید:\n• لینک معمولی: https://...\n• کپی خودکار: %متن_برای_کپی%",
-            reply_markup=back_kb(),
-        )
+        st["step"] = "plus_link"
+        send_message(chat_id, "لینک دکمه را بفرستید:\n(برای کپی: `%متن%`)", reply_markup=back_kb())
         return
-    if step == "plus_url" and text:
-        btn = store_button(st["data"].get("_btn_text", "دکمه"), text)
-        if st["data"].get("_row_mode") == "new":
-            if st["data"].get("current_row"):
-                st["data"].setdefault("buttons", []).append(st["data"]["current_row"])
-            st["data"]["current_row"] = [btn]
+
+    if step == "plus_link" and text:
+        btn = store_button(st["data"].get("_btn_text") or "دکمه", text)
+        mode = st["data"].get("_row_mode") or "same"
+        buttons = list(st["data"].get("buttons") or [])
+        current = list(st["data"].get("current_row") or [])
+        if mode == "new":
+            if current:
+                buttons.append(current)
+            current = [btn]
         else:
-            st["data"].setdefault("current_row", []).append(btn)
+            current.append(btn)
+        st["data"]["buttons"] = buttons
+        st["data"]["current_row"] = current
+        st["data"].pop("_btn_text", None)
         st["step"] = "plus_menu"
-        send_message(
-            chat_id,
-            "✅ دکمه اضافه شد.",
-            reply_markup=plus_editor_markup(st["data"].get("buttons") or [], st["data"].get("current_row") or []),
-        )
+        send_message(chat_id, "دکمه اضافه شد. ادامه دهید یا تمام کنید.", reply_markup=plus_editor_markup(buttons, current))
+        send_message(chat_id, "برای انصراف: 🔙 بازگشت", reply_markup=back_kb())
         return
+
     if step == "preview":
-        if "درست است" in text:
+        if "درست" in text or "✅" in text:
             ask_channel(chat_id, uid)
             return
-        if "اصلاح" in text:
+        if "اصلاح" in text or "✏️" in text:
             start_create_post(chat_id, uid)
             return
+
     if step == "wait_channel" and text:
         ch = text.strip()
-        me = api("getMe")
-        bot_id = (me.get("result") or {}).get("id")
-        cm_bot = get_chat_member(ch, bot_id) if bot_id else {}
-        cm_user = get_chat_member(ch, uid)
-
-        def is_admin(cm):
-            stt = ((cm.get("result") or {}).get("status") or "")
-            return stt in ("administrator", "creator")
-
-        if not is_admin(cm_bot):
-            send_message(
-                chat_id,
-                f"❌ ربات در این کانال ادمین نیست.\nمدیران ← افزودن مدیر ← `{BOT_USERNAME}` را اضافه کنید.",
-            )
-            return
-        if not is_admin(cm_user):
-            send_message(chat_id, "❌ شما ادمین این کانال نیستید.")
-            return
         st["data"]["channel_id"] = ch
         ask_send_method(chat_id, uid)
         return
+
+    if step == "choose_send_method":
+        if "مستقیم" in text or "📤" in text:
+            do_direct_send(chat_id, uid)
+            return
+        if "دستور" in text or "⌨️" in text:
+            do_command_send(chat_id, uid)
+            return
+
     if step == "ask_include_sig":
-        if "بله" in text:
+        if "بله" in text or "✅" in text:
             st["data"]["include_sig"] = True
-        elif "نه" in text or "بدون" in text:
+        elif "نه" in text or "بدون" in text or "❌" in text:
             st["data"]["include_sig"] = False
         else:
             return
-        do_direct_send(chat_id, uid)
+        if is_sub_active(uid):
+            st["step"] = "choose_send_method"
+            kb = {
+                "keyboard": [
+                    [make_kb_btn("📤 ارسال مستقیم در کانال", style="success")],
+                    [make_kb_btn("⌨️ ارسال با دستور")],
+                    [make_kb_btn("🔙 بازگشت")],
+                ],
+                "resize_keyboard": True,
+            }
+            send_message(chat_id, "روش ارسال را انتخاب کنید:", reply_markup=kb)
+        else:
+            do_direct_send(chat_id, uid)
         return
+
     if is_private and not step:
         send_message(chat_id, "از دکمه‌های پایین استفاده کنید 👇", reply_markup=main_kb())
 
@@ -1350,7 +1489,7 @@ def process_callback(cq):
         return
     if data.startswith("btnmode:"):
         mode = data.split(":", 1)[1]
-        st = get_state(uid)
+        st = get_state_proxy(uid)
         if mode == "cmd":
             st["step"] = "wait_cmd_buttons"
             send_message(
@@ -1378,7 +1517,7 @@ def process_callback(cq):
         return
     if data.startswith("plus:"):
         action = data.split(":", 1)[1]
-        st = get_state(uid)
+        st = get_state_proxy(uid)
         if action == "same":
             st["step"] = "plus_text"
             st["data"]["_row_mode"] = "same"
@@ -1409,7 +1548,7 @@ def process_callback(cq):
         return
     if data.startswith("treply:") and uid == ADMIN_ID:
         tr = data.split(":", 1)[1]
-        st = get_state(uid)
+        st = get_state_proxy(uid)
         st["step"] = f"admin_reply_ticket:{tr}"
         send_message(chat_id, f"پاسخ برای تیکت `{tr}` را بنویسید:")
         return
@@ -1423,7 +1562,7 @@ def process_callback(cq):
         return
     if data.startswith("ureply:"):
         tr = data.split(":", 1)[1]
-        st = get_state(uid)
+        st = get_state_proxy(uid)
         st["step"] = f"user_reply_ticket:{tr}"
         send_message(chat_id, "پیام خود را برای پشتیبانی بنویسید:")
         return
@@ -1437,6 +1576,7 @@ def process_callback(cq):
         return
 
 
+# ───────────────────────── HTTP + Keep-Alive ─────────────────────────
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -1454,6 +1594,23 @@ def start_http():
     server.serve_forever()
 
 
+def keep_alive_ping(url, interval=480):
+    if not url:
+        return
+
+    def worker():
+        while True:
+            try:
+                requests.get(url, timeout=10)
+                log.info("keep-alive ping ok: %s", url)
+            except Exception as e:
+                log.warning("keep-alive ping fail: %s", e)
+            time.sleep(interval)
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+
+
 def main():
     db.init()
     log.info("db ready kind=%s", db.kind)
@@ -1468,6 +1625,9 @@ def main():
         pass
     t = threading.Thread(target=start_http, daemon=True)
     t.start()
+    if KEEP_ALIVE_URL:
+        keep_alive_ping(KEEP_ALIVE_URL, interval=480)
+        log.info("keep-alive -> %s", KEEP_ALIVE_URL)
     log.info("star bot polling, db=%s", "postgres" if db.kind == "pg" else DB_PATH)
     offset = None
     while True:
