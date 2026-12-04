@@ -444,14 +444,12 @@ def inline(rows):
 
 
 def plus_editor_markup(buttons, current_row):
-    """اول فقط یک ➕؛ بعد از اضافه شدن دکمه، چیدمان کامل."""
-    rows = []
+    """اول فقط یک ➕؛ بعد دکمه‌ها + ➕ کنار ردیف جاری + ➕ ردیف پایین + تمام."""
     has_any = bool(buttons) or bool(current_row)
-
     if not has_any:
-        # فقط یک ➕
         return inline([[{"text": "➕", "callback_data": "plus:same", "style": "primary"}]])
 
+    rows = []
     for row in buttons or []:
         line = []
         for b in row:
@@ -464,9 +462,9 @@ def plus_editor_markup(buttons, current_row):
         if line:
             rows.append(line)
 
-    cur = list(current_row or [])
+    # ردیف جاری + ➕ کنارش
     line = []
-    for b in cur:
+    for b in list(current_row or []):
         display, style = parse_button_text(b.get("text") or "دکمه")
         style = b.get("style") or style
         cell = {"text": display, "callback_data": "noop"}
@@ -475,7 +473,9 @@ def plus_editor_markup(buttons, current_row):
         line.append(cell)
     line.append({"text": "➕", "callback_data": "plus:same", "style": "primary"})
     rows.append(line)
-    rows.append([{"text": "➕ ردیف پایین", "callback_data": "plus:new", "style": "primary"}])
+
+    # ردیف پایین
+    rows.append([{"text": "➕", "callback_data": "plus:new", "style": "primary"}])
     rows.append([{"text": "✅ تمام", "callback_data": "plus:done", "style": "success"}])
     return inline(rows)
 
@@ -658,15 +658,19 @@ def clear_state(uid):
     db.execute("DELETE FROM star_states WHERE user_id=?", (uid,))
 
 
-# monkey-patch helpers so existing code using st["step"] works
+# StateProxy: هر تغییر step/data در دیتابیس ذخیره می‌شود
 class StateProxy(dict):
     def __init__(self, uid):
         self._uid = uid
         st = get_state(uid)
-        super().__init__(step=st["step"], data=st.get("data") or {})
+        super().__init__(step=st["step"], data=dict(st.get("data") or {}))
 
     def __setitem__(self, key, value):
         super().__setitem__(key, value)
+        set_state(self._uid, self.get("step"), self.get("data") or {})
+
+    def save(self):
+        """بعد از تغییر تودرتوی data حتماً صدا بزنید."""
         set_state(self._uid, self.get("step"), self.get("data") or {})
 
 
@@ -856,7 +860,7 @@ def ask_channel(chat_id, uid):
 
 def ask_send_method(chat_id, uid):
     st = get_state_proxy(uid)
-    data = st["data"]
+    data = dict(st.get("data") or {})
     ch = data.get("channel_id")
     sub = get_sub(uid)
     # امضا
@@ -864,7 +868,8 @@ def ask_send_method(chat_id, uid):
         sch = str(sub["channel_id"])
         chs = str(ch)
         if sch == chs or sch.lstrip("@") == chs.lstrip("@"):
-            st["data"]["sig_text"] = sub["signature_text"]
+            data["sig_text"] = sub["signature_text"]
+            st["data"] = data
             st["step"] = "ask_include_sig"
             kb = {
                 "keyboard": [
@@ -1344,7 +1349,9 @@ def process_message(msg):
             return
 
     if step == "sig_wait_channel" and text:
-        st["data"]["sig_channel"] = text.strip()
+        data = dict(st.get("data") or {})
+        data["sig_channel"] = text.strip()
+        st["data"] = data
         st["step"] = "sig_wait_edit_perm"
         kb = {
             "keyboard": [
@@ -1358,7 +1365,9 @@ def process_message(msg):
 
     if step == "sig_wait_edit_perm":
         can = 1 if ("بله" in text or "✅" in text) else 0
-        st["data"]["sig_can_edit"] = can
+        data = dict(st.get("data") or {})
+        data["sig_can_edit"] = can
+        st["data"] = data
         st["step"] = "sig_wait_text"
         send_message(chat_id, "متن امضا را بفرستید:", reply_markup=back_kb())
         return
@@ -1388,7 +1397,10 @@ def process_message(msg):
         if not content.get("text") and not content.get("file_id"):
             send_message(chat_id, "مطلب معتبر بفرستید.", reply_markup=back_kb())
             return
-        st["data"]["content"] = content
+        data = dict(st.get("data") or {})
+        data["content"] = content
+        st["data"] = data
+        st.save()
         after_content(chat_id, uid)
         return
 
@@ -1400,32 +1412,39 @@ def process_message(msg):
         if not rows:
             send_message(chat_id, "فرمت نادرست است. دوباره بفرستید.", reply_markup=back_kb())
             return
-        st["data"]["buttons"] = rows
+        data = dict(st.get("data") or {})
+        data["buttons"] = rows
+        st["data"] = data
+        st.save()
         show_preview(chat_id, uid)
         return
 
     if step == "plus_text" and text:
-        st["data"]["_btn_text"] = text
+        data = dict(st.get("data") or {})
+        data["_btn_text"] = text
+        st["data"] = data
         st["step"] = "plus_link"
         send_message(chat_id, "لینک دکمه را بفرستید:\n(برای کپی: `%متن%`)", reply_markup=back_kb())
         return
 
     if step == "plus_link" and text:
-        btn = store_button(st["data"].get("_btn_text") or "دکمه", text)
-        mode = st["data"].get("_row_mode") or "same"
-        buttons = list(st["data"].get("buttons") or [])
-        current = list(st["data"].get("current_row") or [])
+        data = dict(st.get("data") or {})
+        btn = store_button(data.get("_btn_text") or "دکمه", text)
+        mode = data.get("_row_mode") or "same"
+        buttons = list(data.get("buttons") or [])
+        current = list(data.get("current_row") or [])
         if mode == "new":
             if current:
                 buttons.append(current)
             current = [btn]
         else:
             current.append(btn)
-        st["data"]["buttons"] = buttons
-        st["data"]["current_row"] = current
-        st["data"].pop("_btn_text", None)
+        data["buttons"] = buttons
+        data["current_row"] = current
+        data.pop("_btn_text", None)
+        st["data"] = data
         st["step"] = "plus_menu"
-        send_message(chat_id, "دکمه اضافه شد. ادامه دهید یا تمام کنید.", reply_markup=plus_editor_markup(buttons, current))
+        send_message(chat_id, "دکمه اضافه شد ✅\nادامه دهید یا تمام را بزنید.", reply_markup=plus_editor_markup(buttons, current))
         send_message(chat_id, "برای انصراف: 🔙 بازگشت", reply_markup=back_kb())
         return
 
@@ -1439,7 +1458,10 @@ def process_message(msg):
 
     if step == "wait_channel" and text:
         ch = text.strip()
-        st["data"]["channel_id"] = ch
+        data = dict(st.get("data") or {})
+        data["channel_id"] = ch
+        st["data"] = data
+        st.save()
         ask_send_method(chat_id, uid)
         return
 
@@ -1452,12 +1474,15 @@ def process_message(msg):
             return
 
     if step == "ask_include_sig":
+        data = dict(st.get("data") or {})
         if "بله" in text or "✅" in text:
-            st["data"]["include_sig"] = True
+            data["include_sig"] = True
         elif "نه" in text or "بدون" in text or "❌" in text:
-            st["data"]["include_sig"] = False
+            data["include_sig"] = False
         else:
             return
+        st["data"] = data
+        st.save()
         if is_sub_active(uid):
             st["step"] = "choose_send_method"
             kb = {
@@ -1490,7 +1515,9 @@ def process_callback(cq):
     if data.startswith("btnmode:"):
         mode = data.split(":", 1)[1]
         st = get_state_proxy(uid)
+        d = dict(st.get("data") or {})
         if mode == "cmd":
+            st["data"] = d
             st["step"] = "wait_cmd_buttons"
             send_message(
                 chat_id,
@@ -1502,9 +1529,10 @@ def process_callback(cq):
                 reply_markup=back_kb(),
             )
         elif mode == "plus":
+            d["buttons"] = []
+            d["current_row"] = []
+            st["data"] = d
             st["step"] = "plus_menu"
-            st["data"]["buttons"] = []
-            st["data"]["current_row"] = []
             send_message(
                 chat_id,
                 "حالت ➕ فعال شد.\nروی ➕ بزنید.\nرنگ: اول متن 🔴 / 🔵 / 🟢\nکپی: لینک را %متن% بفرستید.",
@@ -1512,24 +1540,34 @@ def process_callback(cq):
             )
             send_message(chat_id, "برای انصراف: 🔙 بازگشت", reply_markup=back_kb())
         elif mode == "none":
-            st["data"]["buttons"] = []
+            d["buttons"] = []
+            st["data"] = d
+            st.save()
             show_preview(chat_id, uid)
         return
     if data.startswith("plus:"):
         action = data.split(":", 1)[1]
         st = get_state_proxy(uid)
+        d = dict(st.get("data") or {})
         if action == "same":
+            d["_row_mode"] = "same"
+            st["data"] = d
             st["step"] = "plus_text"
-            st["data"]["_row_mode"] = "same"
             send_message(chat_id, "متن دکمه را بفرستید:\n(برای رنگ اولش 🔴 یا 🔵 یا 🟢 بگذارید)", reply_markup=back_kb())
         elif action == "new":
+            d["_row_mode"] = "new"
+            st["data"] = d
             st["step"] = "plus_text"
-            st["data"]["_row_mode"] = "new"
             send_message(chat_id, "متن دکمه (ردیف جدید) را بفرستید:", reply_markup=back_kb())
         elif action == "done":
-            if st["data"].get("current_row"):
-                st["data"].setdefault("buttons", []).append(st["data"]["current_row"])
-                st["data"]["current_row"] = []
+            buttons = list(d.get("buttons") or [])
+            current = list(d.get("current_row") or [])
+            if current:
+                buttons.append(current)
+            d["buttons"] = buttons
+            d["current_row"] = []
+            st["data"] = d
+            st.save()
             show_preview(chat_id, uid)
         return
     if data.startswith("buy:"):
