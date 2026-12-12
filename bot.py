@@ -31,7 +31,14 @@ BOT_USERNAME = os.environ.get("BOT_USERNAME", "Glass_star_bot")
 SUPPORT_USER = "@fazellrahimii"
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "./data/bot.db")
-KEEP_ALIVE_URL = os.environ.get("KEEP_ALIVE_URL", "https://khat-akhbar.onrender.com").strip()
+KEEP_ALIVE_URLS = [
+    u.strip()
+    for u in os.environ.get(
+        "KEEP_ALIVE_URLS",
+        "https://khat-akhbar.onrender.com,https://bot-to-bale.onrender.com",
+    ).split(",")
+    if u.strip()
+]
 
 API = f"https://tapi.bale.ai/bot{TOKEN}"
 
@@ -1724,17 +1731,19 @@ def start_http():
     server.serve_forever()
 
 
-def keep_alive_ping(url, interval=600):
-    if not url:
+def keep_alive_ping(urls, interval=600):
+    urls = [u for u in (urls or []) if u]
+    if not urls:
         return
 
     def worker():
         while True:
-            try:
-                requests.get(url, timeout=10)
-                log.info("keep-alive ping ok: %s", url)
-            except Exception as e:
-                log.warning("keep-alive ping fail: %s", e)
+            for url in urls:
+                try:
+                    requests.get(url, timeout=10)
+                    log.info("keep-alive ping ok: %s", url)
+                except Exception as e:
+                    log.warning("keep-alive ping fail %s: %s", url, e)
             time.sleep(interval)
 
     t = threading.Thread(target=worker, daemon=True)
@@ -1755,9 +1764,9 @@ def main():
         pass
     t = threading.Thread(target=start_http, daemon=True)
     t.start()
-    if KEEP_ALIVE_URL:
-        keep_alive_ping(KEEP_ALIVE_URL, interval=600)
-        log.info("keep-alive every 10m -> %s", KEEP_ALIVE_URL)
+    if KEEP_ALIVE_URLS:
+        keep_alive_ping(KEEP_ALIVE_URLS, interval=600)
+        log.info("keep-alive every 10m -> %s", KEEP_ALIVE_URLS)
     log.info("star bot polling, db=%s", "postgres" if db.kind == "pg" else DB_PATH)
     offset = None
     while True:
