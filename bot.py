@@ -423,6 +423,89 @@ def delete_message(chat_id, message_id):
     return api("deleteMessage", chat_id=chat_id, message_id=message_id)
 
 
+_BOT_ID = None
+
+
+def get_bot_id():
+    global _BOT_ID
+    if _BOT_ID is not None:
+        return _BOT_ID
+    r = api("getMe")
+    if r.get("ok"):
+        _BOT_ID = (r.get("result") or {}).get("id")
+    return _BOT_ID
+
+
+def get_chat_member(chat_id, user_id):
+    return api("getChatMember", chat_id=chat_id, user_id=user_id)
+
+
+def is_admin_status(status: str) -> bool:
+    return status in ("creator", "administrator")
+
+
+def check_channel_access(channel, uid):
+    """
+    بررسی دسترسی کانال:
+    1) ربات باید ادمین باشد
+    2) کاربر باید ادمین/مالک باشد (برای ADMIN_ID این چک رد می‌شود)
+    برمی‌گرداند: (ok: bool, message: str|None)
+    """
+    bot_id = get_bot_id()
+    if not bot_id:
+        return False, "ربات شناسه خودش را دریافت نکرد. کمی بعد دوباره تلاش کنید."
+
+    # وضعیت ربات در کانال
+    bot_m = get_chat_member(channel, bot_id)
+    if not bot_m.get("ok"):
+        desc = (bot_m.get("description") or "").lower()
+        # عدم دسترسی به لیست اعضا/مدیران
+        if any(k in desc for k in ("member", "admin", "chat not found", "not found", "forbidden", "permission", "ندارد", "اجازه")):
+            return (
+                False,
+                "❌ ربات به این کانال دسترسی ندارد یا ادمین نیست.\n\n"
+                f"لطفاً ربات را از بخش *مدیران ← افزودن مدیر* اضافه کنید و "
+                f"مجوز *مشاهده اعضا و مدیران* را هم بدهید.\n"
+                f"یوزرنیم ربات: `{BOT_USERNAME}`",
+            )
+        return False, f"❌ خطا در بررسی کانال:\n{bot_m.get('description') or 'نامشخص'}"
+
+    bot_status = ((bot_m.get("result") or {}).get("status") or "").lower()
+    if not is_admin_status(bot_status):
+        return (
+            False,
+            "❌ ربات در این کانال *ادمین* نیست.\n\n"
+            f"از بخش *مدیران ← افزودن مدیر* سرچ کنید `{BOT_USERNAME}` و ربات را ادمین کنید.\n"
+            "مجوز ارسال پیام و مشاهده اعضا را هم فعال کنید.",
+        )
+
+    # ادمین اصلی ربات: فقط ادمین بودن ربات کافی است
+    if uid == ADMIN_ID:
+        return True, None
+
+    # وضعیت کاربر
+    user_m = get_chat_member(channel, uid)
+    if not user_m.get("ok"):
+        desc = (user_m.get("description") or "").lower()
+        if any(k in desc for k in ("member", "admin", "forbidden", "permission", "ندارد", "اجازه")):
+            return (
+                False,
+                "❌ ربات مجوز *مشاهده اعضا و مدیران* را ندارد.\n\n"
+                "لطفاً در تنظیمات ادمین ربات، این مجوز را فعال کنید و دوباره آیدی کانال را بفرستید.",
+            )
+        return False, f"❌ خطا در بررسی دسترسی شما:\n{user_m.get('description') or 'نامشخص'}"
+
+    user_status = ((user_m.get("result") or {}).get("status") or "").lower()
+    if not is_admin_status(user_status):
+        return (
+            False,
+            "❌ شما در این کانال *ادمین یا مالک* نیستید.\n"
+            "فقط مدیران کانال می‌توانند از ربات برای ارسال پست استفاده کنند.",
+        )
+
+    return True, None
+
+
 # ───────────────────────── کیبوردها ─────────────────────────
 def main_kb(is_admin=False):
     rows = [
@@ -1349,8 +1432,13 @@ def process_message(msg):
             return
 
     if step == "sig_wait_channel" and text:
+        ch = text.strip()
+        ok, err = check_channel_access(ch, uid)
+        if not ok:
+            send_message(chat_id, err, reply_markup=back_kb())
+            return
         data = dict(st.get("data") or {})
-        data["sig_channel"] = text.strip()
+        data["sig_channel"] = ch
         st["data"] = data
         st["step"] = "sig_wait_edit_perm"
         kb = {
@@ -1458,6 +1546,10 @@ def process_message(msg):
 
     if step == "wait_channel" and text:
         ch = text.strip()
+        ok, err = check_channel_access(ch, uid)
+        if not ok:
+            send_message(chat_id, err, reply_markup=back_kb())
+            return
         data = dict(st.get("data") or {})
         data["channel_id"] = ch
         st["data"] = data
