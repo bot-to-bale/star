@@ -31,7 +31,7 @@ BOT_USERNAME = os.environ.get("BOT_USERNAME", "Glass_star_bot")
 SUPPORT_USER = "@fazellrahimii"
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "./data/bot.db")
-KEEP_ALIVE_URL = os.environ.get("KEEP_ALIVE_URL", "https://bot-to-bale.onrender.com").strip()
+KEEP_ALIVE_URL = os.environ.get("KEEP_ALIVE_URL", "https://khat-akhbar.onrender.com").strip()
 
 API = f"https://tapi.bale.ai/bot{TOKEN}"
 
@@ -1724,7 +1724,7 @@ def start_http():
     server.serve_forever()
 
 
-def keep_alive_ping(url, interval=480):
+def keep_alive_ping(url, interval=600):
     if not url:
         return
 
@@ -1756,8 +1756,8 @@ def main():
     t = threading.Thread(target=start_http, daemon=True)
     t.start()
     if KEEP_ALIVE_URL:
-        keep_alive_ping(KEEP_ALIVE_URL, interval=480)
-        log.info("keep-alive -> %s", KEEP_ALIVE_URL)
+        keep_alive_ping(KEEP_ALIVE_URL, interval=600)
+        log.info("keep-alive every 10m -> %s", KEEP_ALIVE_URL)
     log.info("star bot polling, db=%s", "postgres" if db.kind == "pg" else DB_PATH)
     offset = None
     while True:
