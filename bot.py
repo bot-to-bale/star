@@ -27,6 +27,7 @@ if not TOKEN:
     raise SystemExit("BALE_TOKEN تنظیم نشده")
 
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "1369192211"))
+BACKUP_CHAT_ID = int(os.environ.get("BACKUP_CHAT_ID", "5801092981"))
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "Glass_star_bot")
 SUPPORT_USER = "@fazellrahimii"
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
@@ -39,6 +40,8 @@ KEEP_ALIVE_URLS = [
     ).split(",")
     if u.strip()
 ]
+BACKUP_INTERVAL_SEC = int(os.environ.get("BACKUP_INTERVAL_SEC", "3600"))  # هر ۱ ساعت
+DEGRADED_NOTIFY_SEC = int(os.environ.get("DEGRADED_NOTIFY_SEC", "1800"))  # هر ۳۰ دقیقه اگر خراب باشد
 
 API = f"https://tapi.bale.ai/bot{TOKEN}"
 
@@ -205,43 +208,67 @@ def _connect_pg():
 
 class DB:
     def __init__(self):
+        self.degraded = False
+        self._degraded_notified = False
         if _use_pg:
             self.kind = "pg"
         else:
             self.kind = "sqlite"
             os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
-    def execute(self, sql, params=(), fetch=None):
-        if self.kind == "pg":
-            sql_pg = sql.replace("?", "%s")
-            conn = _connect_pg()
-            with conn.cursor() as cur:
-                cur.execute(sql_pg, params)
-                if fetch == "one":
-                    row = cur.fetchone()
-                    if not row:
-                        return None
-                    cols = [d[0] for d in cur.description]
-                    return dict(zip(cols, row))
-                if fetch == "all":
-                    rows = cur.fetchall()
-                    cols = [d[0] for d in cur.description]
-                    return [dict(zip(cols, r)) for r in rows]
-                return None
-        else:
-            conn = sqlite3.connect(DB_PATH)
-            conn.row_factory = sqlite3.Row
+    def _mark_degraded(self, err):
+        self.degraded = True
+        log.exception("database error (degraded mode): %s", err)
+        if not self._degraded_notified:
+            self._degraded_notified = True
             try:
-                cur = conn.execute(sql, params)
-                if fetch == "one":
-                    row = cur.fetchone()
-                    return dict(row) if row else None
-                if fetch == "all":
-                    return [dict(r) for r in cur.fetchall()]
-                conn.commit()
-                return None
-            finally:
-                conn.close()
+                send_message(
+                    ADMIN_ID,
+                    "⚠️ *دیتابیس خراب یا در دسترس نیست*\n"
+                    "ربات بدون دیتابیس ادامه می‌دهد.\n"
+                    f"خطا: `{str(err)[:300]}`\n\n"
+                    "با `آپلود` بک‌آپ بگیرید و با `بازیابی` فایل سالم را برگردانید.",
+                )
+            except Exception:
+                pass
+
+    def execute(self, sql, params=(), fetch=None):
+        try:
+            if self.kind == "pg":
+                sql_pg = sql.replace("?", "%s")
+                conn = _connect_pg()
+                with conn.cursor() as cur:
+                    cur.execute(sql_pg, params)
+                    if fetch == "one":
+                        row = cur.fetchone()
+                        if not row:
+                            return None
+                        cols = [d[0] for d in cur.description]
+                        return dict(zip(cols, row))
+                    if fetch == "all":
+                        rows = cur.fetchall()
+                        cols = [d[0] for d in cur.description]
+                        return [dict(zip(cols, r)) for r in rows]
+                    return None
+            else:
+                conn = sqlite3.connect(DB_PATH)
+                conn.row_factory = sqlite3.Row
+                try:
+                    cur = conn.execute(sql, params)
+                    if fetch == "one":
+                        row = cur.fetchone()
+                        return dict(row) if row else None
+                    if fetch == "all":
+                        return [dict(r) for r in cur.fetchall()]
+                    conn.commit()
+                    return None
+                finally:
+                    conn.close()
+        except Exception as e:
+            self._mark_degraded(e)
+            if fetch == "all":
+                return []
+            return None
 
     def init(self):
         if self.kind == "pg":
@@ -428,6 +455,198 @@ def get_chat(chat_id):
 
 def delete_message(chat_id, message_id):
     return api("deleteMessage", chat_id=chat_id, message_id=message_id)
+
+
+def send_document_file(chat_id, file_path, caption=None, filename=None):
+    try:
+        with open(file_path, "rb") as f:
+            data = {"chat_id": str(chat_id)}
+            if caption:
+                data["caption"] = caption
+            files = {"document": (filename or os.path.basename(file_path), f)}
+            r = requests.post(f"{API}/sendDocument", data=data, files=files, timeout=120)
+            return r.json()
+    except Exception as e:
+        log.warning("send_document_file: %s", e)
+        return {"ok": False, "description": str(e)}
+
+
+def export_db_snapshot_path():
+    """مسیر فایل بک‌آپ (sqlite یا json برای postgres)."""
+    os.makedirs("/tmp", exist_ok=True)
+    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    if db.kind == "sqlite":
+        src = DB_PATH
+        if not os.path.isfile(src):
+            return None, "فایل دیتابیس پیدا نشد."
+        dst = f"/tmp/star_backup_{ts}.db"
+        import shutil
+        shutil.copy2(src, dst)
+        return dst, None
+    # postgres → JSON
+    tables = [
+        "star_users",
+        "star_subs",
+        "star_tickets",
+        "star_ticket_msgs",
+        "star_states",
+        "star_pending_posts",
+    ]
+    payload = {"kind": "pg_json", "exported_at": datetime.utcnow().isoformat(), "tables": {}}
+    for t in tables:
+        try:
+            rows = db.execute(f"SELECT * FROM {t}", fetch="all") or []
+            payload["tables"][t] = rows
+        except Exception as e:
+            payload["tables"][t] = {"error": str(e)}
+    dst = f"/tmp/star_backup_{ts}.json"
+    with open(dst, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, default=str)
+    return dst, None
+
+
+def do_backup_and_send(targets=None, caption_prefix="📦 بک‌آپ دیتابیس استار"):
+    targets = targets or [BACKUP_CHAT_ID, ADMIN_ID]
+    path, err = export_db_snapshot_path()
+    if err or not path:
+        msg = err or "بک‌آپ ساخته نشد."
+        try:
+            send_message(ADMIN_ID, f"❌ {msg}")
+        except Exception:
+            pass
+        return False
+    cap = f"{caption_prefix}\n🕐 {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC\nنوع: {db.kind}"
+    ok_any = False
+    for tid in targets:
+        try:
+            r = send_document_file(tid, path, caption=cap)
+            if r.get("ok"):
+                ok_any = True
+            else:
+                log.warning("backup send to %s failed: %s", tid, r)
+        except Exception as e:
+            log.warning("backup send to %s error: %s", tid, e)
+    try:
+        os.remove(path)
+    except Exception:
+        pass
+    return ok_any
+
+
+def download_bale_file(file_id, dest_path):
+    r = api("getFile", file_id=file_id)
+    if not r.get("ok"):
+        return False, r.get("description") or "getFile failed"
+    file_path = (r.get("result") or {}).get("file_path")
+    if not file_path:
+        return False, "file_path خالی است"
+    # Bale file URL patterns
+    urls = [
+        f"https://tapi.bale.ai/file/bot{TOKEN}/{file_path}",
+        f"https://api.bale.ai/file/bot{TOKEN}/{file_path}",
+    ]
+    last_err = None
+    for url in urls:
+        try:
+            resp = requests.get(url, timeout=120)
+            if resp.status_code == 200 and resp.content:
+                with open(dest_path, "wb") as f:
+                    f.write(resp.content)
+                return True, None
+            last_err = f"HTTP {resp.status_code}"
+        except Exception as e:
+            last_err = str(e)
+    return False, last_err or "دانلود ناموفق"
+
+
+def restore_from_file(local_path):
+    """بازیابی از فایل .db یا .json"""
+    if local_path.endswith(".json") or db.kind == "pg":
+        try:
+            with open(local_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+        except Exception as e:
+            return False, f"خواندن JSON ناموفق: {e}"
+        tables = (payload or {}).get("tables") or {}
+        if not tables:
+            return False, "جداول در فایل نیست."
+        # پاکسازی و درج مجدد ساده
+        order = [
+            "star_users",
+            "star_subs",
+            "star_tickets",
+            "star_ticket_msgs",
+            "star_states",
+            "star_pending_posts",
+        ]
+        for t in order:
+            rows = tables.get(t)
+            if not isinstance(rows, list):
+                continue
+            try:
+                db.execute(f"DELETE FROM {t}")
+            except Exception:
+                pass
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                cols = list(row.keys())
+                placeholders = ",".join(["?"] * len(cols))
+                col_sql = ",".join(cols)
+                try:
+                    db.execute(
+                        f"INSERT INTO {t} ({col_sql}) VALUES ({placeholders})",
+                        tuple(row[c] for c in cols),
+                    )
+                except Exception as e:
+                    log.warning("restore row %s: %s", t, e)
+        db.degraded = False
+        db._degraded_notified = False
+        return True, "بازیابی JSON انجام شد."
+    # sqlite file replace
+    if db.kind != "sqlite":
+        return False, "برای Postgres فایل JSON بفرستید."
+    try:
+        import shutil
+        # صحت فایل
+        test = sqlite3.connect(local_path)
+        test.execute("SELECT name FROM sqlite_master LIMIT 1")
+        test.close()
+        shutil.copy2(local_path, DB_PATH)
+        db.degraded = False
+        db._degraded_notified = False
+        db.init()
+        return True, "بازیابی SQLite انجام شد."
+    except Exception as e:
+        return False, f"بازیابی ناموفق: {e}"
+
+
+def backup_worker():
+    while True:
+        try:
+            do_backup_and_send(
+                targets=[BACKUP_CHAT_ID, ADMIN_ID],
+                caption_prefix="📦 بک‌آپ خودکار ساعتی استار",
+            )
+        except Exception as e:
+            log.warning("backup_worker: %s", e)
+        time.sleep(BACKUP_INTERVAL_SEC)
+
+
+def degraded_notify_worker():
+    while True:
+        time.sleep(DEGRADED_NOTIFY_SEC)
+        if not getattr(db, "degraded", False):
+            continue
+        try:
+            text = (
+                "⚠️ دیتابیس استار هنوز در حالت خرابی است.\n"
+                "ادمین: با `آپلود` وضعیت را ببینید و با `بازیابی` فایل سالم را برگردانید."
+            )
+            send_message(BACKUP_CHAT_ID, text)
+            send_message(ADMIN_ID, text)
+        except Exception:
+            pass
 
 
 _BOT_ID = None
@@ -1177,8 +1396,53 @@ def handle_admin_text(chat_id, uid, text, msg):
             "فعال کردن اشتراک: `برای ID اشتراک 1m/3m/1y فعال کن`\n"
             "تیکت‌های باز: `تیکت های باز`\n"
             "بستن: `بستن تیکت ST...` یا ریپلای `تیکت ببند`\n"
-            "مشاهده: `تیکت ST...`",
+            "مشاهده: `تیکت ST...`\n\n"
+            "📦 *بک‌آپ*\n"
+            "`آپلود` — ارسال فایل دیتابیس به کانال بک‌آپ و پیوی ادمین\n"
+            "`بازیابی` — سپس فایل `.db` یا `.json` بک‌آپ را بفرستید (یا ریپلای روی فایل)",
             reply_markup=main_kb(),
+        )
+        return True
+    if t in ("آپلود", "/backup", "backup"):
+        send_message(chat_id, "⏳ در حال ساخت و ارسال بک‌آپ...")
+        ok = do_backup_and_send(
+            targets=[BACKUP_CHAT_ID, ADMIN_ID, chat_id],
+            caption_prefix="📦 بک‌آپ دستی (آپلود)",
+        )
+        send_message(chat_id, "✅ بک‌آپ ارسال شد." if ok else "❌ ارسال بک‌آپ ناموفق بود.")
+        return True
+    if t in ("بازیابی", "/restore", "restore"):
+        # ریپلای روی فایل بک‌آپ
+        doc = None
+        prev = msg.get("reply_to_message") or {}
+        if prev.get("document"):
+            doc = prev["document"]
+        if doc and doc.get("file_id"):
+            send_message(chat_id, "⏳ در حال بازیابی...")
+            dest = f"/tmp/restore_{secrets.token_hex(4)}"
+            name = (doc.get("file_name") or "").lower()
+            if name.endswith(".json"):
+                dest += ".json"
+            else:
+                dest += ".db"
+            ok_dl, err = download_bale_file(doc["file_id"], dest)
+            if not ok_dl:
+                send_message(chat_id, f"❌ دانلود فایل: {err}")
+                return True
+            ok_r, msg_r = restore_from_file(dest)
+            try:
+                os.remove(dest)
+            except Exception:
+                pass
+            send_message(chat_id, ("✅ " if ok_r else "❌ ") + msg_r, reply_markup=main_kb())
+            return True
+        st = get_state_proxy(uid)
+        st["step"] = "admin_restore_wait"
+        send_message(
+            chat_id,
+            "فایل بک‌آپ را بفرستید (`.db` برای SQLite یا `.json` برای Postgres).\n"
+            "می‌توانید روی پیام فایل قبلی هم ریپلای کنید و بنویسید بازیابی.",
+            reply_markup=back_kb(),
         )
         return True
     if t == "اطلاع رسانی ربات":
@@ -1346,7 +1610,31 @@ def process_message(msg):
         show_help(chat_id)
         return
 
-    if uid == ADMIN_ID and handle_admin_text(chat_id, uid, text, msg):
+    if uid == ADMIN_ID and text and handle_admin_text(chat_id, uid, text, msg):
+        return
+
+    if step == "admin_restore_wait" and uid == ADMIN_ID:
+        doc = msg.get("document")
+        if not doc and (msg.get("reply_to_message") or {}).get("document"):
+            doc = msg["reply_to_message"]["document"]
+        if not doc or not doc.get("file_id"):
+            send_message(chat_id, "یک فایل `.db` یا `.json` بفرستید.", reply_markup=back_kb())
+            return
+        send_message(chat_id, "⏳ در حال بازیابی...")
+        dest = f"/tmp/restore_{secrets.token_hex(4)}"
+        name = (doc.get("file_name") or "").lower()
+        dest += ".json" if name.endswith(".json") else ".db"
+        ok_dl, err = download_bale_file(doc["file_id"], dest)
+        if not ok_dl:
+            send_message(chat_id, f"❌ دانلود فایل: {err}", reply_markup=back_kb())
+            return
+        ok_r, msg_r = restore_from_file(dest)
+        try:
+            os.remove(dest)
+        except Exception:
+            pass
+        clear_state(uid)
+        send_message(chat_id, ("✅ " if ok_r else "❌ ") + msg_r, reply_markup=main_kb())
         return
 
     if step == "admin_broadcast" and uid == ADMIN_ID:
@@ -1751,8 +2039,16 @@ def keep_alive_ping(urls, interval=600):
 
 
 def main():
-    db.init()
-    log.info("db ready kind=%s", db.kind)
+    try:
+        db.init()
+        log.info("db ready kind=%s", db.kind)
+    except Exception as e:
+        db.degraded = True
+        log.exception("db init failed: %s", e)
+        try:
+            send_message(ADMIN_ID, f"⚠️ راه‌اندازی دیتابیس ناموفق بود.\n`{str(e)[:300]}`\nربات بدون دیتابیس ادامه می‌دهد.")
+        except Exception:
+            pass
     api("deleteWebhook")
     try:
         r = requests.post(f"{API}/getUpdates", json={"offset": -1, "timeout": 0}, timeout=10)
@@ -1767,7 +2063,14 @@ def main():
     if KEEP_ALIVE_URLS:
         keep_alive_ping(KEEP_ALIVE_URLS, interval=600)
         log.info("keep-alive every 10m -> %s", KEEP_ALIVE_URLS)
-    log.info("star bot polling, db=%s", "postgres" if db.kind == "pg" else DB_PATH)
+    threading.Thread(target=backup_worker, daemon=True).start()
+    threading.Thread(target=degraded_notify_worker, daemon=True).start()
+    log.info(
+        "star bot polling, db=%s backup_chat=%s every %ss",
+        "postgres" if db.kind == "pg" else DB_PATH,
+        BACKUP_CHAT_ID,
+        BACKUP_INTERVAL_SEC,
+    )
     offset = None
     while True:
         try:
