@@ -739,7 +739,7 @@ def main_kb(is_admin=False):
         [make_kb_btn("👤 حساب کاربری"), make_kb_btn("✍️ امضا زیر پیام")],
         [make_kb_btn("🏆 لیدربورد", style="success"), make_kb_btn("🔗 دعوت دوستان")],
         [make_kb_btn("🎫 تیکت و پشتیبانی"), make_kb_btn("🤖 ربات‌های دیگر")],
-        [make_kb_btn("📖 راهنما")],
+        [make_kb_btn("⭐ ثبت نظر"), make_kb_btn("📖 راهنما")],
     ]
     return {"keyboard": rows, "resize_keyboard": True}
 
@@ -1310,9 +1310,29 @@ def show_other_bots(chat_id):
     text = (
         "🤖 *ربات‌های دیگر ما*\n\n"
         "🎭 ربات شبیه‌ساز زندگی\n@Shabihsaz_zendegi_bot\n\n"
-        "🧮 ماشین حساب مهندسی\n@Calculator5bot"
+        "🧮 ماشین حساب مهندسی\n@Calculator5bot\n\n"
+        "🛠 ربات‌ساز باتینو\n@Botino_roBot"
     )
     send_message(chat_id, text, reply_markup=main_kb())
+
+
+def show_reviews(chat_id):
+    text = (
+        "⭐ *ثبت نظر*\n\n"
+        "از طریق یکی از لینک‌های زیر برای ربات استار نظر ثبت کنید:\n\n"
+        "🏋️ دامبل\n"
+        "https://ble.ir/dumbbellbot?start=kit_glass_star_bot\n\n"
+        "🛒 بازو استور\n"
+        "https://ble.ir/BazooStoreBot?start=profile_Glass_star_bot"
+    )
+    kb = inline(
+        [
+            [{"text": "🏋️ دامبل", "url": "https://ble.ir/dumbbellbot?start=kit_glass_star_bot", "style": "primary"}],
+            [{"text": "🛒 بازو استور", "url": "https://ble.ir/BazooStoreBot?start=profile_Glass_star_bot", "style": "success"}],
+        ]
+    )
+    send_message(chat_id, text, reply_markup=kb)
+    send_message(chat_id, "منوی اصلی:", reply_markup=main_kb())
 
 
 def show_invite(chat_id, uid):
@@ -1605,6 +1625,9 @@ def process_message(msg):
         return
     if text in ("🤖 ربات‌های دیگر", "ربات‌های دیگر ما", "🔵 🤖 ربات‌های دیگر"):
         show_other_bots(chat_id)
+        return
+    if text in ("⭐ ثبت نظر", "ثبت نظر"):
+        show_reviews(chat_id)
         return
     if text in ("📖 راهنما", "راهنما", "🔵 📖 راهنما"):
         show_help(chat_id)
